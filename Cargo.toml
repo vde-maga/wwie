@@ -1,0 +1,27 @@
+[package]
+name = "wwie"
+version = "0.1.0"
+edition = "2021"
+description = "Calcula a que horas termina um filme, com deteção de créditos"
+license = "MIT"
+repository = "https://github.com/vde-maga/wwie"
+homepage = "https://github.com/vde-maga/wwie"
+readme = "README.md"
+keywords = ["cli", "mkv", "mp4", "ffmpeg", "media"]
+categories = ["command-line-utilities", "multimedia::video"]
+
+[[bin]]
+name = "wwie"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

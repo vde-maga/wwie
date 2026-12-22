@@ -1,0 +1,16 @@
+/target
+/result
+/result-*
+.direnv/
+.envrc
+
+# Ficheiros de media usados para testar localmente (nunca versionar)
+*.mkv
+*.mp4
+*.m4v
+*.avi
+*.webm
+*.mov
+
+# Overrides locais de créditos (dados do utilizador)
+*.wwie.json
