@@ -10,7 +10,7 @@ use std::path::PathBuf;
 )]
 pub struct Cli {
     /// Um ou mais ficheiros (MKV/MP4). Vários = sessão contínua.
-    #[arg(required = true, value_name = "FICHEIRO")]
+    #[arg(required_unless_present = "clear_cache", value_name = "FICHEIRO")]
     pub files: Vec<PathBuf>,
 
     /// Tempo já visto do primeiro ficheiro (12:30, 1:02:30, 45m)
@@ -48,6 +48,18 @@ pub struct Cli {
     /// Mostrar o perfil de bitrate usado na estimativa
     #[arg(long)]
     pub explain: bool,
+
+    /// Procurar cenas depois dos créditos (ligado por omissão)
+    #[arg(long)]
+    pub no_post_credits: bool,
+
+    /// Sair com código 2 se os créditos forem desconhecidos ou pouco fiáveis
+    #[arg(long)]
+    pub strict: bool,
+
+    /// Apagar a cache de estimativas
+    #[arg(long)]
+    pub clear_cache: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]

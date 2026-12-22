@@ -91,12 +91,11 @@ pub fn pretty_codec(codec: &str) -> String {
 
 pub fn probe(path: &Path) -> Result<Media> {
     if !path.exists() {
-        bail!("{}: ficheiro não encontrado", path.display());
+        bail!("ficheiro não encontrado");
     }
     let mut head = [0u8; 12];
     let n = {
-        let mut f =
-            File::open(path).with_context(|| format!("não consigo abrir {}", path.display()))?;
+        let mut f = File::open(path).with_context(|| "não consigo abrir o ficheiro")?;
         f.read(&mut head).unwrap_or(0)
     };
     let is_mkv = n >= 4 && head[..4] == [0x1A, 0x45, 0xDF, 0xA3];
@@ -169,8 +168,5 @@ pub fn probe(path: &Path) -> Result<Media> {
         });
     }
 
-    bail!(
-        "{}: formato não reconhecido (esperava MKV ou MP4)",
-        path.display()
-    )
+    bail!("formato não reconhecido (esperava MKV ou MP4)")
 }

@@ -1,6 +1,6 @@
 //! Apresentação dos resultados.
 
-use crate::credits::Source;
+use crate::credits::{Confidence, Source};
 use crate::timefmt;
 use chrono::NaiveDateTime;
 use serde_json::{json, Value};
@@ -27,9 +27,15 @@ pub struct Row {
     pub credits_start: Option<NaiveDateTime>,
     pub credits_len: Option<f64>,
     pub credits_source: Option<Source>,
+    pub credits_confidence: Option<Confidence>,
+    pub post_start: Option<NaiveDateTime>,
+    pub post_len: Option<f64>,
+    /// A cena pós-créditos veio de um capítulo (e não da heurística).
+    pub post_exact: bool,
+    /// Último instante que vale a pena ver (fim da cena ou início dos créditos).
     pub end_useful: Option<NaiveDateTime>,
     pub already_in_credits: bool,
-    /// Tempo que falta até ao fim (usado no aviso "já nos créditos").
+    /// Tempo que falta até ao fim útil (usado no aviso "já nos créditos").
     pub remaining: f64,
     pub mode: Mode,
 }
@@ -62,16 +68,40 @@ impl Style {
 }
 
 fn label(style: &Style, text: &str) -> String {
-    style.dim(&format!("{text:<9}"))
+    style.dim(&format!("{text:<12}"))
 }
 
-/// Hora de relógio; trunca ao minuto a menos que `--exact`.
+/// Hora de relógio arredondada para cima, a menos que `--exact`.
 fn clock(dt: NaiveDateTime, exact: bool) -> String {
     if exact {
         timefmt::fmt_clock(dt, true)
     } else {
-        timefmt::fmt_clock(timefmt::floor_minute(dt), false)
+        timefmt::fmt_clock(timefmt::ceil_minute(dt), false)
     }
+}
+
+/// Hora de relógio com marca de mudança de dia.
+fn moment(row: &Row, dt: NaiveDateTime, exact: bool) -> String {
+    let shown = if exact { dt } else { timefmt::ceil_minute(dt) };
+    let mut s = timefmt::fmt_clock(shown, exact);
+    if shown.date() != row.start.date() {
+        s.push_str(" (+1 dia)");
+    }
+    s
+}
+
+fn credits_note(row: &Row) -> String {
+    let src = row.credits_source.map(Source::label).unwrap_or("estimado");
+    let len = row
+        .credits_len
+        .map(|l| timefmt::fmt_duration(l, true))
+        .unwrap_or_default();
+    let mut note = format!("({src}, {len}");
+    if let Some(m) = row.credits_confidence.and_then(Confidence::margin) {
+        note.push_str(&format!(", ±{}", timefmt::fmt_duration(m, false)));
+    }
+    note.push(')');
+    note
 }
 
 pub fn render(rows: &[Row], exact: bool) {
@@ -94,7 +124,7 @@ pub fn render(rows: &[Row], exact: bool) {
                     println!(
                         "  {} {}",
                         label(&style, "créditos"),
-                        style.bold(&clock(c, exact))
+                        style.bold(&moment(row, c, exact))
                     );
                 }
             }
@@ -103,31 +133,48 @@ pub fn render(rows: &[Row], exact: bool) {
                 println!(
                     "  {} {}",
                     label(&style, "fim"),
-                    style.bold(&end_time(row, end, exact))
+                    style.bold(&moment(row, end, exact))
                 );
             }
             Mode::Both => {
                 println!(
                     "  {} {}",
                     label(&style, "fim"),
-                    style.bold(&end_time(row, row.end, exact))
+                    style.bold(&moment(row, row.end, exact))
                 );
-                if let (Some(c), Some(len)) = (row.credits_start, row.credits_len) {
-                    let src = row.credits_source.map(Source::label).unwrap_or("estimado");
-                    let note = format!("({src}, {})", timefmt::fmt_duration(len, true));
+                if let Some(c) = row.credits_start {
                     println!(
                         "  {} {}  {}",
                         label(&style, "créditos"),
-                        clock(c, exact),
-                        style.dim(&note)
+                        moment(row, c, exact),
+                        style.dim(&credits_note(row))
+                    );
+                }
+                if let (Some(s), Some(len)) = (row.post_start, row.post_len) {
+                    let src = if row.post_exact {
+                        "capítulo"
+                    } else {
+                        "estimado"
+                    };
+                    let note = format!("({src}, {})", timefmt::fmt_duration(len, true));
+                    println!(
+                        "  {} {}  {} {}",
+                        label(&style, "pós-créditos"),
+                        moment(row, s, exact),
+                        style.dim(&note),
+                        style.dim("— salta os créditos até aqui")
                     );
                 }
                 if let Some(u) = row.end_useful {
-                    println!(
-                        "  {} {}",
-                        label(&style, "fim útil"),
-                        style.bold(&clock(u, exact))
-                    );
+                    // Se a cena vai até ao fim do ficheiro, a linha `fim` já diz
+                    // tudo: repetir seria ruído.
+                    if moment(row, u, exact) != moment(row, row.end, exact) {
+                        println!(
+                            "  {} {}",
+                            label(&style, "fim útil"),
+                            style.bold(&moment(row, u, exact))
+                        );
+                    }
                 }
             }
         }
@@ -142,19 +189,6 @@ pub fn render(rows: &[Row], exact: bool) {
             );
         }
     }
-}
-
-fn end_time(row: &Row, end: NaiveDateTime, exact: bool) -> String {
-    let shown = if exact {
-        end
-    } else {
-        timefmt::floor_minute(end)
-    };
-    let mut s = timefmt::fmt_clock(shown, exact);
-    if shown.date() != row.start.date() {
-        s.push_str(" (+1 dia)");
-    }
-    s
 }
 
 fn iso(dt: NaiveDateTime) -> String {
@@ -180,6 +214,14 @@ pub fn to_json(rows: &[Row]) -> Value {
                 "credits_start": r.credits_start.map(iso),
                 "credits_seconds": r.credits_len,
                 "credits_source": r.credits_source.map(|s| s.label()),
+                "credits_confidence": r.credits_confidence.map(|c| c.label()),
+                "post_credits_start": r.post_start.map(iso),
+                "post_credits_seconds": r.post_len,
+                "post_credits_source": if r.post_start.is_some() {
+                    Some(if r.post_exact { "capítulo" } else { "estimado" })
+                } else {
+                    None
+                },
                 "already_in_credits": r.already_in_credits,
             })
         })

@@ -96,11 +96,12 @@ pub fn fmt_duration(secs: f64, exact: bool) -> String {
     }
 }
 
-/// Arredonda para baixo ao minuto (hora de relógio conservadora).
-pub fn floor_minute(dt: NaiveDateTime) -> NaiveDateTime {
+/// Arredonda para cima ao minuto: nunca promete um fim antes do tempo.
+pub fn ceil_minute(dt: NaiveDateTime) -> NaiveDateTime {
     let secs = dt.and_utc().timestamp();
-    let floored = secs.div_euclid(60) * 60;
-    chrono::DateTime::from_timestamp(floored, 0)
+    let rem = secs.rem_euclid(60);
+    let ceiled = if rem == 0 { secs } else { secs + (60 - rem) };
+    chrono::DateTime::from_timestamp(ceiled, 0)
         .map(|d| d.naive_utc())
         .unwrap_or(dt)
 }
@@ -142,10 +143,12 @@ mod tests {
     }
 
     #[test]
-    fn truncar_minuto() {
+    fn arredondar_minuto_para_cima() {
         let dt = NaiveDateTime::parse_from_str("2026-12-22 23:24:50", "%Y-%m-%d %H:%M:%S").unwrap();
-        assert_eq!(floor_minute(dt).format("%H:%M").to_string(), "23:24");
+        assert_eq!(ceil_minute(dt).format("%H:%M").to_string(), "23:25");
         let dt = NaiveDateTime::parse_from_str("2026-12-22 23:24:09", "%Y-%m-%d %H:%M:%S").unwrap();
-        assert_eq!(floor_minute(dt).format("%H:%M").to_string(), "23:24");
+        assert_eq!(ceil_minute(dt).format("%H:%M").to_string(), "23:25");
+        let dt = NaiveDateTime::parse_from_str("2026-12-22 23:24:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!(ceil_minute(dt).format("%H:%M").to_string(), "23:24");
     }
 }

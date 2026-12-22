@@ -6,16 +6,30 @@
 
 `wwie` lê um MKV ou MP4 diretamente — sem `ffmpeg`, sem `ffprobe`, sem
 descodificar vídeo — e diz a que horas a sessão acaba. Melhor ainda: deteta onde
-começam os créditos, para saberes se vale a pena ficar até ao fim.
+começam os créditos e se há uma cena depois deles, para saberes exatamente
+quanto podes saltar.
 
 ```
 $ wwie Interstellar.mkv --start 21:00
 Interstellar.mkv
-  duração   2h 49m 02s
-  início    21:00
-  fim       23:49
-  créditos  23:41  (capítulo, 8m 04s)
-  fim útil  23:41
+  duração      2h 49m 02s
+  início       21:00
+  fim          23:49
+  créditos     23:41  (capítulo, 8m 04s)
+  fim útil     23:41
+```
+
+Quando o filme tem uma cena pós-créditos, ela aparece com hora e duração, para
+saberes até onde vale a pena saltar:
+
+```
+$ wwie filme.mkv --start 21:00
+filme.mkv
+  duração      2h 08m 00s
+  início       21:00
+  fim          23:08
+  créditos     23:00  (estimado, 7m 30s, ±30s)
+  pós-créditos 23:06  (estimado, 1m 20s) — salta os créditos até aqui
 ```
 
 ## Porquê mais um?
@@ -29,10 +43,11 @@ O `wwie` é um único binário Rust, sem dependências externas em runtime, que:
 - lê os metadados do container em milissegundos (com `SeekHead`/`moov`, sem
   varrer o ficheiro todo);
 - usa capítulos quando existem, e uma heurística de bitrate quando não existem;
+- mostra também cenas pós-créditos, com início e duração;
 - sabe lidar com sessões contínuas (vários episódios seguidos) e com a passagem
   da meia-noite;
 - imprime em pt-PT, com horas a 24h, e distingue sempre **capítulo** de
-  **estimado**.
+  **estimado** (com margem quando a estimativa é frágil).
 
 ## Instalar
 
@@ -92,9 +107,16 @@ wwie [OPÇÕES] <FICHEIRO>...
 | `--no-scan` | Não analisar o vídeo; usar só capítulos e cache |
 | `--rescan` | Ignorar a cache e voltar a analisar |
 | `--explain` | Mostrar o perfil de bitrate usado na estimativa |
+| `--no-post-credits` | Não procurar cenas depois dos créditos |
+| `--strict` | Sair com código 2 se os créditos forem desconhecidos ou pouco fiáveis |
+| `--clear-cache` | Apagar a cache de estimativas |
 
 Tempos aceites: `12:30` (mm:ss), `1:02:30` (h:mm:ss), `45m`, `90s`, `45`.
-Horas: `20:15` ou `20h15`.
+Horas: `20:15` ou `20h15`. As horas são arredondadas **para cima** ao minuto;
+`--exact` mostra os segundos.
+
+Códigos de saída: `0` tudo certo; `1` um ficheiro falhou (o lote continua);
+`2` `--strict` e a estimativa não é fiável.
 
 ### Exemplos
 
@@ -112,9 +134,9 @@ Com `--pos` dentro dos créditos, o programa avisa em vez de inventar horários:
 
 ```
 Legally.Blonde.2001.mkv
-  duração   1h 36m 01s
-  início    21:00
-  fim       21:03
+  duração      1h 36m 01s
+  início       21:00
+  fim          21:03
   (já estás nos créditos — faltam 3m 01s)
 ```
 
@@ -123,8 +145,9 @@ Legally.Blonde.2001.mkv
 Por ordem de confiança:
 
 1. **Capítulos nomeados** — `Credits`, `End Credits`, `Créditos`, `Générique`,
-   `Abspann`, `Titoli di coda`, `Fim`… Procurados apenas na segunda metade do
-   ficheiro, para não apanhar os créditos iniciais. É exato e instantâneo.
+   `Abspann`, `Titoli di coda`… Procurados apenas na segunda metade do ficheiro,
+   para não apanhar os créditos iniciais. É exato e instantâneo. Cartões como
+   `Fim` ou `The End` **não** contam como início de créditos.
 2. **Capítulo genérico + bitrate** — se a fronteira do último capítulo cai
    exatamente onde o vídeo «desliga» (caso típico de capítulos chamados só
    `Chapter 08`), usa-se essa fronteira. Fonte: `capítulo + bitrate`.
@@ -136,8 +159,25 @@ Por ordem de confiança:
    e não um valor absoluto. É isso que permite acertar em créditos com gráficos
    claros e tolerar um logotipo de canal pelo meio.
 
+A confiança é indicada na própria linha: `exato` para capítulos manuais e
+nomeados, `alta` quando a queda é forte e o patamar estável, `baixa` quando é
+preciso desconfiar. Nas estimativas fracas aparece uma margem (`±1m 30s`).
+
+### Cenas pós-créditos
+
+Depois de encontrar os créditos, o `wwie` olha para o fim do ficheiro à procura
+de um trecho com débito de imagem de conteúdo — uma cena depois dos créditos. A
+cena tem de durar pelo menos ~25 s, acabar praticamente no fim do ficheiro e
+estar separada dos créditos por um patamar baixo. Capítulos chamados
+`Post-Credits`, `Mid-Credits` ou `Cena pós-créditos` mandam sobre a heurística.
+
+A linha `pós-créditos` mostra quando começa e quanto dura; `fim útil` é o último
+instante que vale a pena ver (o fim da cena, ou o início dos créditos quando não
+há cena). Quando coincide com o `fim`, a linha é omitida.
+
 O resultado fica em cache (`~/.cache/wwie/credits.json`, indexado por caminho,
-tamanho e mtime), por isso só a primeira análise é que lê o ficheiro.
+tamanho e mtime), por isso só a primeira análise é que lê o ficheiro. A cache é
+invalidada sempre que a heurística muda; `--clear-cache` apaga-a à mão.
 
 ### Corrigir à mão
 
@@ -161,6 +201,9 @@ wwie filme.mkv --credits-start 2:35:00
 - A estimativa por bitrate é heurística: um filme que termine com uma longa
   cena escura pode enganar. Ficheiros com capítulos nomeados não têm esse
   problema. `--explain` mostra exatamente o que foi medido.
+- A deteção de cenas pós-créditos também é heurística. Um logotipo final com
+  imagem de conteúdo pode ser confundido com uma cena; nesse caso a linha
+  desaparece com `--no-post-credits`.
 - MP4 fragmentado (DASH) não guarda os tamanhos das amostras no `moov`; nesses
   ficheiros só funciona a via dos capítulos.
 - Sem suporte para DVD/ISO ou legendas externas — só o que está dentro do

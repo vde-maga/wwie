@@ -482,16 +482,6 @@ fn parse_cues(e: &mut Ebml, info: &mut MkvInfo, el: &Elem) -> Result<()> {
     Ok(())
 }
 
-fn is_cluster_child(id: u64) -> bool {
-    matches!(
-        id,
-        ID_CLUSTER_TIMESTAMP | ID_SIMPLE_BLOCK | ID_BLOCK_GROUP | 0xA7 // Position
-            | 0xAB // PrevSize
-            | 0xAF // EncryptedBlock
-            | 0x5854 // SilentTracks
-    )
-}
-
 /// Devolve os tamanhos dos frames de vídeo entre `t0` e `t1` (segundos).
 pub fn samples_in_range(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result<Vec<Sample>> {
     let track = info
@@ -505,44 +495,61 @@ pub fn samples_in_range(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result
     }
 
     let mut e = Ebml::open(path)?;
-    let clusters = if info.cues.is_empty() {
+
+    // As Cues só apontam para clusters que começam com keyframes (tipicamente 1
+    // em cada 4). Servem para saltar para perto de `t0`; a partir daí é preciso
+    // ler os clusters sequencialmente, senão perdem-se 3/4 dos frames.
+    let mut pos = if info.cues.is_empty() {
         scan_cluster_offsets(&mut e, info, t0, t1)?
+            .first()
+            .map(|(off, _)| *off)
+            .unwrap_or(info.segment_data_start)
     } else {
         info.cues
             .iter()
-            .filter(|(t, _)| *t + 15.0 >= t0 && *t <= t1 + 15.0)
-            .map(|(t, off)| (*off, *t))
-            .collect()
+            .rfind(|(t, _)| *t <= t0 + 0.5)
+            .or_else(|| info.cues.first())
+            .map(|(_, off)| *off)
+            .unwrap_or(info.segment_data_start)
     };
 
-    for (offset, _) in clusters {
-        e.seek(offset)?;
+    loop {
+        e.seek(pos)?;
         let Some(cluster) = e.elem()? else { break };
+        let Some(size) = cluster.size else { break };
         if cluster.id != ID_CLUSTER {
+            // Cues, Tags, etc. no meio do segmento: saltar.
+            pos = cluster.payload + size;
             continue;
         }
-        let known_end = cluster.size.map(|s| cluster.payload + s);
+        let known_end = cluster.payload + size;
         let mut ts = 0u64;
+        let mut beyond = false;
         loop {
-            if let Some(end) = known_end {
-                if e.pos() >= end {
-                    break;
-                }
+            if e.pos() >= known_end {
+                break;
             }
-            let save = e.pos();
             let Some(c) = e.elem()? else { break };
             match c.id {
-                ID_CLUSTER_TIMESTAMP => ts = e.uint(c.size.unwrap_or(0))?,
+                ID_CLUSTER_TIMESTAMP => {
+                    ts = e.uint(c.size.unwrap_or(0))?;
+                    if ts as f64 * scale > t1 + 15.0 {
+                        beyond = true;
+                        break;
+                    }
+                }
                 ID_SIMPLE_BLOCK => block_sample(&mut e, &c, ts, track_number, scale, &mut out)?,
                 ID_BLOCK_GROUP => block_group(&mut e, &c, ts, track_number, scale, &mut out)?,
                 _ => {
-                    if known_end.is_none() && !is_cluster_child(c.id) {
-                        e.seek(save)?;
-                        break;
-                    }
+                    // Filhos desconhecidos (CRC-32, Void, …) saltam-se; parar
+                    // aqui perderia todos os blocos deste cluster.
                     e.skip(&c)?;
                 }
             }
+        }
+        pos = known_end;
+        if beyond {
+            break;
         }
     }
     out.retain(|s| s.t >= t0 - 1.0 && s.t <= t1 + 1.0);
