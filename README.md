@@ -152,12 +152,13 @@ Por ordem de confiança:
    exatamente onde o vídeo «desliga» (caso típico de capítulos chamados só
    `Chapter 08`), usa-se essa fronteira. Fonte: `capítulo + bitrate`.
 3. **Perfil de bitrate** (estimado) — nos últimos ~20 % do ficheiro mede-se o
-   tamanho de cada frame de vídeo. Os créditos começam com uma queda abrupta
-   (imagens quase pretas) e ficam num nível baixo até ao fim; texto a rolar
-   comprime muito melhor do que imagem real. Procura-se um **degrau** — uma
-   entrada muito escura seguida de um patamar baixo que se aguenta até ao fim —
-   e não um valor absoluto. É isso que permite acertar em créditos com gráficos
-   claros e tolerar um logotipo de canal pelo meio.
+   tamanho de cada frame de vídeo. Procura-se um **degrau**: uma entrada quase
+   preta e, a partir daí, um nível claramente abaixo do resto do filme. Texto a
+   rolar comprime melhor do que imagem real, mas há créditos com texto denso ou
+   cartões gráficos que chegam ao nível do filme; esses trechos são tolerados
+   desde que fiquem dentro do débito habitual do próprio filme. É isso que
+   permite acertar em créditos com gráficos claros e tolerar um logotipo de
+   canal pelo meio.
 
 A confiança é indicada na própria linha: `exato` para capítulos manuais e
 nomeados, `alta` quando a queda é forte e o patamar estável, `baixa` quando é
@@ -166,10 +167,14 @@ preciso desconfiar. Nas estimativas fracas aparece uma margem (`±1m 30s`).
 ### Cenas pós-créditos
 
 Depois de encontrar os créditos, o `wwie` olha para o fim do ficheiro à procura
-de um trecho com débito de imagem de conteúdo — uma cena depois dos créditos. A
-cena tem de durar pelo menos ~25 s, acabar praticamente no fim do ficheiro e
-estar separada dos créditos por um patamar baixo. Capítulos chamados
-`Post-Credits`, `Mid-Credits` ou `Cena pós-créditos` mandam sobre a heurística.
+de um trecho de imagem que se distinga dos créditos. Aceita os dois sentidos:
+uma cena mais «cheia» do que os créditos (o caso habitual) ou uma cena mais
+escura, desde que tenha imagem (não seja simplesmente preto) e entre por corte.
+Em MKV com legendas, quando o débito de imagem não chega para separar a cena do
+texto dos créditos, usa-se a lacuna de legendas: durante os créditos não há
+diálogo e o primeiro evento depois da lacuna marca o recomeço da cena. Capítulos
+chamados `Post-Credits`, `Mid-Credits` ou `Cena pós-créditos` mandam sobre a
+heurística.
 
 A linha `pós-créditos` mostra quando começa e quanto dura; `fim útil` é o último
 instante que vale a pena ver (o fim da cena, ou o início dos créditos quando não
@@ -200,10 +205,13 @@ wwie filme.mkv --credits-start 2:35:00
   corrige com `--pos`.
 - A estimativa por bitrate é heurística: um filme que termine com uma longa
   cena escura pode enganar. Ficheiros com capítulos nomeados não têm esse
-  problema. `--explain` mostra exatamente o que foi medido.
+  problema. Créditos que começam com cartões gráficos muito claros podem ser
+  detetados só quando entra o texto a rolar (a margem cobre o desvio).
+  `--explain` mostra exatamente o que foi medido.
 - A deteção de cenas pós-créditos também é heurística. Um logotipo final com
   imagem de conteúdo pode ser confundido com uma cena; nesse caso a linha
-  desaparece com `--no-post-credits`.
+  desaparece com `--no-post-credits`. A via das legendas só existe em MKV com
+  uma pista de legendas.
 - MP4 fragmentado (DASH) não guarda os tamanhos das amostras no `moov`; nesses
   ficheiros só funciona a via dos capítulos.
 - Sem suporte para DVD/ISO ou legendas externas — só o que está dentro do

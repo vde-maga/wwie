@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 /// Formato do JSON. Mudar a estrutura de `Store`/`Entry` obriga a subir isto.
 const VERSION: u32 = 2;
 /// Versão da heurística de deteção de créditos.
-pub const ALGO: u32 = 2;
+pub const ALGO: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Entry {

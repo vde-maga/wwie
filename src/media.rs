@@ -75,6 +75,14 @@ impl Media {
             Source::Mkv(info) => crate::mkv::samples_in_range(&self.path, info, t0, t1),
         }
     }
+
+    /// Instantes dos eventos de legendas (só MKV, por agora).
+    pub fn subtitle_times(&self, t0: f64, t1: f64) -> Result<Vec<f64>> {
+        match &self.source {
+            Source::Mkv(info) => crate::mkv::subtitle_times(&self.path, info, t0, t1),
+            Source::Mp4(_) => Ok(Vec::new()),
+        }
+    }
 }
 
 pub fn pretty_codec(codec: &str) -> String {

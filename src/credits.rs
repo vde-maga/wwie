@@ -208,8 +208,15 @@ pub fn resolve(media: &Media, opts: &Options) -> Result<Option<Credits>> {
 
     let confidence = confidence_for(&analysis, start, media.duration, snapped);
     let post = if opts.post {
-        chapter_post(media, start)
-            .or_else(|| post_credits(&samples, media.duration, start, Some(analysis.baseline)))
+        chapter_post(media, start).or_else(|| {
+            post_credits(&samples, media.duration, start, Some(analysis.baseline)).or_else(|| {
+                if media.duration - start >= 300.0 {
+                    subtitle_post(media, start, &samples)
+                } else {
+                    None
+                }
+            })
+        })
     } else {
         None
     };
@@ -471,7 +478,7 @@ pub fn analyze(samples: &[Sample], duration: f64) -> Analysis {
         if t < min_start || counts[i] == 0 || bps[i] >= onset {
             continue;
         }
-        if after_is_low(&bps, &counts, i, sustained) {
+        if after_is_low(&bps, &counts, i, sustained, baseline) {
             valid.push(i);
         }
     }
@@ -509,7 +516,7 @@ pub fn analyze(samples: &[Sample], duration: f64) -> Analysis {
 /// — a cena pós-créditos — desde que seja curta e venha depois de um bom trecho
 /// de créditos. Sem isto, um filme com cena pós-créditos nunca teria os créditos
 /// detetados.
-fn after_is_low(bps: &[f64], counts: &[u32], i: usize, thr: f64) -> bool {
+fn after_is_low(bps: &[f64], counts: &[u32], i: usize, thr: f64, baseline: f64) -> bool {
     let last = (0..bps.len()).rev().find(|&j| counts[j] > 0);
     let Some(last) = last else { return false };
     if i > last {
@@ -518,7 +525,8 @@ fn after_is_low(bps: &[f64], counts: &[u32], i: usize, thr: f64) -> bool {
 
     let mut run_start: Option<usize> = None;
     let mut run_len = 0usize;
-    let mut low_before = 0usize;
+    let mut run_low_before = 0usize;
+    let mut low_seen = 0usize;
     let mut high_runs: Vec<(usize, usize, usize)> = Vec::new(); // (início, len, baixos antes)
     for j in i..=last {
         if counts[j] == 0 {
@@ -528,20 +536,25 @@ fn after_is_low(bps: &[f64], counts: &[u32], i: usize, thr: f64) -> bool {
             if run_start.is_none() {
                 run_start = Some(j);
                 run_len = 0;
+                run_low_before = low_seen;
             }
             run_len += 1;
-        } else if let Some(a) = run_start.take() {
-            high_runs.push((a, run_len, low_before));
-            low_before = 0;
         } else {
-            low_before += 1;
+            low_seen += 1;
+            if let Some(a) = run_start.take() {
+                high_runs.push((a, run_len, run_low_before));
+            }
         }
     }
     if let Some(a) = run_start {
-        high_runs.push((a, run_len, low_before));
+        high_runs.push((a, run_len, run_low_before));
     }
 
     let mut low_total = (last - i + 1).saturating_sub(high_runs.iter().map(|r| r.1).sum());
+    // Créditos animados (texto denso, cartões coloridos) podem voltar ao nível
+    // do filme durante minutos. Toleramos esses trechos desde que fiquem dentro
+    // do nível habitual do próprio filme — acima disso é conteúdo.
+    let text_level = baseline * 1.15;
     for (start, len, before) in high_runs {
         // Uma cauda de conteúdo (cena pós-créditos) pode terminar até ~60 s antes
         // do fim do ficheiro — por exemplo com um fade para preto.
@@ -554,7 +567,14 @@ fn after_is_low(bps: &[f64], counts: &[u32], i: usize, thr: f64) -> bool {
                 return false;
             }
         } else if len > 2 {
-            return false;
+            let vals: Vec<f64> = (start..start + len)
+                .filter(|&j| counts[j] > 0)
+                .map(|j| bps[j])
+                .collect();
+            let mean = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+            if mean > text_level {
+                return false;
+            }
         } else {
             low_total += len; // pico isolado conta como ruído tolerado
         }
@@ -596,7 +616,18 @@ fn confidence_for(a: &Analysis, start: f64, duration: f64, snapped: bool) -> Con
         .collect();
     let cv = coefficient_of_variation(&vals);
 
-    if drop >= 2.5 && cv <= 0.6 && duration - start >= 90.0 {
+    // O degrau tem de entrar em imagem quase preta. Se o primeiro minuto dos
+    // "créditos" já está a 40 % da base, é provável que sejam os cartões
+    // gráficos iniciais (ou uma cena calma) e não o início da lista.
+    let low_idx =
+        (idx..(idx + 4).min(a.bps.len())).find(|&i| a.counts[i] > 0 && a.bps[i] < a.threshold);
+    let head_low = low_idx.is_some_and(|l| {
+        (l..(l + 3).min(a.bps.len()))
+            .filter(|&i| a.counts[i] > 0)
+            .all(|i| a.bps[i] <= a.baseline * 0.4)
+    });
+
+    if drop >= 2.5 && cv <= 0.6 && head_low && duration - start >= 90.0 {
         Confidence::High
     } else {
         Confidence::Low
@@ -693,7 +724,7 @@ pub fn post_credits(
         runs.push(r);
     }
 
-    runs.into_iter().rev().find_map(|(a, b)| {
+    let content = runs.into_iter().rev().find_map(|(a, b)| {
         let start = credits_start + a as f64 * bucket;
         let end = (credits_start + (b + 1) as f64 * bucket).min(duration);
         let len = end - start;
@@ -708,7 +739,186 @@ pub fn post_credits(
         } else {
             None
         }
+    });
+    if content.is_some() {
+        return content;
+    }
+
+    // Cena mais escura que os créditos (cena nocturna, interior): o contrário
+    // do caso habitual, mas o *Iron Man* tem exactamente esta forma.
+    low_post(&bps, &counts, duration, credits_start, plateau, base)
+}
+
+/// Cena pós-créditos *mais escura* que o patamar dos créditos.
+///
+/// Só aceita uma cauda que tenha imagem (não preto), entre por corte e ocupe
+/// menos de metade da região — senão seria apenas o fade final dos créditos.
+fn low_post(
+    bps: &[f64],
+    counts: &[u32],
+    duration: f64,
+    credits_start: f64,
+    plateau: f64,
+    base: f64,
+) -> Option<PostCredits> {
+    let lim = plateau * 0.55;
+    let floor = base * 0.15;
+    let mut last: Option<usize> = None;
+    let mut first = 0usize;
+    let mut gap = 0usize;
+    for i in (0..bps.len()).rev() {
+        if counts[i] == 0 {
+            continue;
+        }
+        if bps[i] <= lim {
+            last.get_or_insert(i);
+            first = i;
+            gap = 0;
+        } else if last.is_some() {
+            gap += 1;
+            if gap > 2 {
+                break;
+            }
+        }
+    }
+    let last = last?;
+    let start = credits_start + first as f64 * 5.0;
+    let end = (credits_start + (last + 1) as f64 * 5.0).min(duration);
+    let len = end - start;
+    let region = duration - credits_start;
+    if len < 20.0 || start < credits_start + 60.0 || end < duration - 30.0 {
+        return None;
+    }
+    if len > region * 0.5 {
+        return None;
+    }
+    if counts[first] == 0 || bps[first] < floor {
+        return None; // preto não é uma cena
+    }
+    let vals: Vec<f64> = (first..=last)
+        .filter(|&i| counts[i] > 0)
+        .map(|i| bps[i])
+        .collect();
+    let mean = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+    if mean < floor {
+        return None;
+    }
+    // Tem de entrar por corte: um fade suave para preto não é uma cena.
+    let prev = (0..first).rev().find(|&i| counts[i] > 0)?;
+    if bps[prev] < bps[first] * 1.5 {
+        return None;
+    }
+    Some(PostCredits {
+        start,
+        end,
+        exact: false,
     })
+}
+
+/// Pista de legendas: durante os créditos não há diálogo; quando os eventos
+/// voltam, recomeçou uma cena. É o sinal mais fiável quando a cena tem o mesmo
+/// bitrate dos créditos (acontece no *Deadpool*).
+fn subtitle_post(media: &Media, credits_start: f64, samples: &[Sample]) -> Option<PostCredits> {
+    let from = (credits_start - 60.0).max(0.0);
+    let subs = media.subtitle_times(from, media.duration + 1.0).ok()?;
+    post_from_subtitles(&subs, samples, media.duration, credits_start)
+}
+
+fn post_from_subtitles(
+    subs: &[f64],
+    samples: &[Sample],
+    duration: f64,
+    credits_start: f64,
+) -> Option<PostCredits> {
+    let mut prev = credits_start - 30.0;
+    let mut gap_end = None;
+    for &t in subs {
+        if t < prev {
+            continue;
+        }
+        let gap = t - prev;
+        // Uma lacuna de legendas que acaba perto do fim: os créditos.
+        if gap >= 150.0 && t >= duration - 300.0 && t <= duration - 5.0 {
+            gap_end = Some(t);
+        }
+        prev = t;
+    }
+    let end_event = gap_end?;
+    let start = scene_start_before(samples, credits_start, end_event)
+        .unwrap_or_else(|| (end_event - 15.0).max(credits_start + 60.0));
+    if start < credits_start + 60.0 || duration - start < 20.0 {
+        return None;
+    }
+    Some(PostCredits {
+        start,
+        end: duration,
+        exact: false,
+    })
+}
+
+/// Recua do primeiro evento de legenda até ao corte para a cena (o ponto mais
+/// escuro dos 45 s anteriores, se for claramente mais escuro que os créditos).
+fn scene_start_before(samples: &[Sample], credits_start: f64, end_event: f64) -> Option<f64> {
+    let from = (end_event - 45.0).max(credits_start);
+    if end_event - from < 20.0 {
+        return None;
+    }
+    let bucket = 5.0;
+    let n = (((end_event - from) / bucket).ceil() as usize).max(1);
+    let mut bytes = vec![0u64; n];
+    let mut counts = vec![0u32; n];
+    for s in samples {
+        if s.t < from || s.t > end_event {
+            continue;
+        }
+        let i = ((s.t - from) / bucket) as usize;
+        if i < n {
+            bytes[i] += s.size as u64;
+            counts[i] += 1;
+        }
+    }
+    let mut best: Option<(f64, f64)> = None;
+    for i in 0..n {
+        if counts[i] == 0 {
+            continue;
+        }
+        let t = from + i as f64 * bucket;
+        let span = (end_event - t).clamp(0.01, bucket);
+        let v = bytes[i] as f64 / span;
+        if best.is_none_or(|(_, b)| v < b) {
+            best = Some((t, v));
+        }
+    }
+    let (t, v) = best?;
+
+    // Referência: os 45 s de créditos imediatamente antes da janela.
+    let ref_from = (from - 45.0).max(credits_start);
+    if ref_from >= from {
+        return None;
+    }
+    let m = (((from - ref_from) / bucket).ceil() as usize).max(1);
+    let mut rbytes = vec![0u64; m];
+    let mut rcounts = vec![0u32; m];
+    for s in samples {
+        if s.t < ref_from || s.t >= from {
+            continue;
+        }
+        let i = ((s.t - ref_from) / bucket) as usize;
+        if i < m {
+            rbytes[i] += s.size as u64;
+            rcounts[i] += 1;
+        }
+    }
+    let mut refs: Vec<f64> = (0..m)
+        .filter(|&i| rcounts[i] > 0)
+        .map(|i| rbytes[i] as f64 / bucket)
+        .collect();
+    let reference = percentile(&mut refs, 0.5);
+    if reference > 0.0 && v <= reference * 0.6 {
+        Some(t)
+    } else {
+        None
+    }
 }
 
 /// Percentil 75 do bitrate dos 3 minutos antes dos créditos.
@@ -970,6 +1180,100 @@ mod tests {
     fn logotipo_curto_nao_e_cena() {
         let samples = filme_com_cena(Some(5850.0), Some((5985.0, 5995.0)));
         assert!(post_credits(&samples, 6000.0, 5850.0, None).is_none());
+    }
+
+    #[test]
+    fn creditos_com_texto_denso_continuam_a_ser_creditos() {
+        // Como o Deadpool: cartões escuros e depois texto denso ao nível do
+        // filme. O trecho de texto não pode invalidar a deteção.
+        let duration = 6000.0;
+        let mut samples = Vec::new();
+        let mut t = 0.0;
+        while t < duration {
+            let size = if t >= 5995.0 {
+                1_000
+            } else if t >= 5950.0 {
+                120_000
+            } else if t >= 5850.0 {
+                4_000
+            } else {
+                120_000
+            };
+            samples.push(Sample { t, size });
+            t += 1.0 / 24.0;
+        }
+        let a = analyze(&samples, duration);
+        let (start, _) = a.run.expect("devia detetar créditos");
+        assert!((start - 5850.0).abs() <= 15.0, "início {start}");
+    }
+
+    #[test]
+    fn creditos_com_texto_claro_e_cena_escura() {
+        // Como o Iron Man: cartões gráficos claros, texto a ~2/3 da base e uma
+        // cena nocturna no fim (mais escura que os créditos).
+        let duration = 6000.0;
+        let mut samples = Vec::new();
+        let mut t = 0.0;
+        while t < duration {
+            let size = if t >= 5995.0 {
+                5_000
+            } else if t >= 5950.0 {
+                25_000
+            } else if t >= 5860.0 {
+                80_000
+            } else if t >= 5850.0 {
+                1_000
+            } else if t >= 5760.0 {
+                200_000
+            } else {
+                120_000
+            };
+            samples.push(Sample { t, size });
+            t += 1.0 / 24.0;
+        }
+        let a = analyze(&samples, duration);
+        let (start, _) = a.run.expect("devia detetar créditos");
+        assert!((start - 5850.0).abs() <= 20.0, "início {start}");
+        let post = post_credits(&samples, duration, 5850.0, Some(a.baseline))
+            .expect("devia detetar a cena escura");
+        assert!((post.start - 5950.0).abs() <= 15.0, "início {}", post.start);
+    }
+
+    #[test]
+    fn cena_encontrada_pelas_legendas() {
+        // Créditos sem diálogo; as legendas voltam já dentro da cena, depois
+        // de um corte para preto. É o caso do Deadpool.
+        let duration = 300.0;
+        let mut samples = Vec::new();
+        let mut t = 0.0;
+        while t < duration {
+            let size = if t >= 284.0 {
+                110_000
+            } else if (279.0..284.0).contains(&t) {
+                1_000
+            } else if t >= 120.0 {
+                80_000
+            } else {
+                120_000
+            };
+            samples.push(Sample { t, size });
+            t += 1.0 / 24.0;
+        }
+        let subs = [119.0, 289.0, 295.0];
+        let post = post_from_subtitles(&subs, &samples, duration, 120.0)
+            .expect("devia encontrar a cena pelas legendas");
+        assert!((post.start - 279.0).abs() <= 5.0, "início {}", post.start);
+        assert!((post.end - duration).abs() <= 1.0);
+    }
+
+    #[test]
+    fn lacuna_de_legendas_longe_do_fim_e_ignorada() {
+        let duration = 600.0;
+        let samples = filme(None);
+        // Lacuna de 200 s que acaba a 6 minutos do fim: pode ser uma cena sem
+        // diálogo, não os créditos.
+        let subs = [10.0, 30.0, 230.0, 240.0];
+        assert!(post_from_subtitles(&subs, &samples, duration, 100.0).is_none());
     }
 
     #[test]

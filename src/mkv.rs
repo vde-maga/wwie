@@ -484,15 +484,52 @@ fn parse_cues(e: &mut Ebml, info: &mut MkvInfo, el: &Elem) -> Result<()> {
 
 /// Devolve os tamanhos dos frames de vídeo entre `t0` e `t1` (segundos).
 pub fn samples_in_range(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result<Vec<Sample>> {
+    Ok(scan_range(path, info, t0, t1, true, false)?.video)
+}
+
+/// Instantes dos eventos das pistas de legendas (todas, para não depender de
+/// qual é a "principal").
+pub fn subtitle_times(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result<Vec<f64>> {
+    if !info.tracks.iter().any(|t| t.kind == TrackKind::Subtitle) {
+        return Ok(Vec::new());
+    }
+    Ok(scan_range(path, info, t0, t1, false, true)?.subs)
+}
+
+struct Scan {
+    video: Vec<Sample>,
+    subs: Vec<f64>,
+}
+
+fn scan_range(
+    path: &Path,
+    info: &MkvInfo,
+    t0: f64,
+    t1: f64,
+    want_video: bool,
+    want_subs: bool,
+) -> Result<Scan> {
     let track = info
         .video_track()
         .ok_or_else(|| anyhow!("o ficheiro não tem pista de vídeo"))?;
     let track_number = track.number;
     let scale = info.scale_secs();
-    let mut out = Vec::new();
+    let mut out = Scan {
+        video: Vec::new(),
+        subs: Vec::new(),
+    };
     if scale <= 0.0 {
         return Ok(out);
     }
+    let sub_tracks: Vec<u64> = if want_subs {
+        info.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle)
+            .map(|t| t.number)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut e = Ebml::open(path)?;
 
@@ -538,8 +575,28 @@ pub fn samples_in_range(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result
                         break;
                     }
                 }
-                ID_SIMPLE_BLOCK => block_sample(&mut e, &c, ts, track_number, scale, &mut out)?,
-                ID_BLOCK_GROUP => block_group(&mut e, &c, ts, track_number, scale, &mut out)?,
+                ID_SIMPLE_BLOCK => block_sample(
+                    &mut e,
+                    &c,
+                    ts,
+                    track_number,
+                    &sub_tracks,
+                    want_video,
+                    scale,
+                    &mut out.video,
+                    &mut out.subs,
+                )?,
+                ID_BLOCK_GROUP => block_group(
+                    &mut e,
+                    &c,
+                    ts,
+                    track_number,
+                    &sub_tracks,
+                    want_video,
+                    scale,
+                    &mut out.video,
+                    &mut out.subs,
+                )?,
                 _ => {
                     // Filhos desconhecidos (CRC-32, Void, …) saltam-se; parar
                     // aqui perderia todos os blocos deste cluster.
@@ -552,24 +609,30 @@ pub fn samples_in_range(path: &Path, info: &MkvInfo, t0: f64, t1: f64) -> Result
             break;
         }
     }
-    out.retain(|s| s.t >= t0 - 1.0 && s.t <= t1 + 1.0);
-    out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    out.video.retain(|s| s.t >= t0 - 1.0 && s.t <= t1 + 1.0);
+    out.video.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    out.subs.retain(|t| *t >= t0 && *t <= t1);
+    out.subs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn block_group(
     e: &mut Ebml,
     el: &Elem,
     ts: u64,
     track: u64,
+    sub_tracks: &[u64],
+    want_video: bool,
     scale: f64,
     out: &mut Vec<Sample>,
+    subs: &mut Vec<f64>,
 ) -> Result<()> {
     let end = e.payload_end(el)?;
     while e.pos() < end {
         let Some(c) = e.elem()? else { break };
         if c.id == ID_BLOCK {
-            block_sample(e, &c, ts, track, scale, out)?;
+            block_sample(e, &c, ts, track, sub_tracks, want_video, scale, out, subs)?;
         } else {
             e.skip(&c)?;
         }
@@ -578,13 +641,17 @@ fn block_group(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn block_sample(
     e: &mut Ebml,
     el: &Elem,
     cluster_ts: u64,
     track: u64,
+    sub_tracks: &[u64],
+    want_video: bool,
     scale: f64,
     out: &mut Vec<Sample>,
+    subs: &mut Vec<f64>,
 ) -> Result<()> {
     let Some(size) = el.size else {
         return Err(anyhow!("bloco sem tamanho"));
@@ -604,13 +671,18 @@ fn block_sample(
     e.r.read_exact(&mut tb)?;
     let _flags = e.r.byte()?.ok_or_else(|| anyhow!("bloco truncado"))?;
     let timecode = i16::from_be_bytes(tb) as f64;
-    if tn == track && size > header {
+    if size > header {
         let t = cluster_ts as f64 * scale + timecode * scale;
-        let frame_size = (size - header) as u32;
-        out.push(Sample {
-            t,
-            size: frame_size,
-        });
+        if tn == track {
+            if want_video {
+                out.push(Sample {
+                    t,
+                    size: (size - header) as u32,
+                });
+            }
+        } else if sub_tracks.contains(&tn) {
+            subs.push(t);
+        }
     }
     e.seek(payload + size)?;
     Ok(())
