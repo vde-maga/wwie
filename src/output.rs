@@ -98,7 +98,8 @@ fn credits_note(row: &Row) -> String {
         .unwrap_or_default();
     let mut note = format!("({src}, {len}");
     if let Some(m) = row.credits_confidence.and_then(Confidence::margin) {
-        note.push_str(&format!(", ±{}", timefmt::fmt_duration(m, false)));
+        // A margem é curta: mostrar os segundos evita que ±90 s apareça como ±1m.
+        note.push_str(&format!(", ±{}", timefmt::fmt_duration(m, true)));
     }
     note.push(')');
     note
